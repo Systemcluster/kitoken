@@ -42,3 +42,11 @@ fn test_mixed_lines() {
         Kitoken::from_tokenizers_file(model).unwrap()
     })
 }
+
+#[test]
+fn test_edge_lines() {
+    init_env();
+    test_encode_decode_lines("tokenizers", "json", "edge", true, |model| {
+        Kitoken::from_tokenizers_file(model).unwrap()
+    })
+}
