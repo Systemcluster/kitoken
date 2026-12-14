@@ -42,3 +42,11 @@ fn test_mixed_lines() {
         Kitoken::from_sentencepiece_file(model).unwrap()
     })
 }
+
+#[test]
+fn test_edge_lines() {
+    init_env();
+    test_encode_decode_lines("sentencepiece", "model", "edge", false, |model| {
+        Kitoken::from_sentencepiece_file(model).unwrap()
+    })
+}

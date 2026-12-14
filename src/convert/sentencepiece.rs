@@ -266,26 +266,20 @@ fn convert_sentencepiece_model(model: SentencePieceModel) -> Result<Definition, 
         if let Some(unk) = unk_id {
             config.processing.push(Processing::Collapse { id: unk });
         }
-        if treat_whitespace_as_suffix {
-            config.split.push(Split::Pattern {
-                pattern:  '▁'.into(),
-                behavior: SplitBehavior::MergeLeft,
-            });
-        } else {
-            config.split.push(Split::Pattern {
-                pattern:  '▁'.into(),
-                behavior: SplitBehavior::MergeRight,
-            });
-        }
-    } else if treat_whitespace_as_suffix {
+    }
+    // SentencePiece doesn't split BPE inputs on whitespace, and BPE pieces can span it
+    if model_type != ModelType::Bpe {
         config.split.push(Split::Pattern {
-            pattern:  Regex::new(r"▁+")?.into(),
-            behavior: SplitBehavior::MergeLeft,
-        });
-    } else {
-        config.split.push(Split::Pattern {
-            pattern:  Regex::new(r"▁+")?.into(),
-            behavior: SplitBehavior::MergeRight,
+            pattern:  if remove_extra_whitespaces {
+                '▁'.into()
+            } else {
+                Regex::new(r"▁+")?.into()
+            },
+            behavior: if treat_whitespace_as_suffix {
+                SplitBehavior::MergeLeft
+            } else {
+                SplitBehavior::MergeRight
+            },
         });
     }
     config.normalization.push(Normalization::Replace {
