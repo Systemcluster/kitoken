@@ -267,12 +267,29 @@ fn convert_sentencepiece_model(model: SentencePieceModel) -> Result<Definition, 
             config.processing.push(Processing::Collapse { id: unk });
         }
     }
-    // SentencePiece doesn't split BPE inputs on whitespace, and BPE pieces can span it
-    if model_type != ModelType::Bpe {
+    // SentencePiece doesn't split BPE inputs on whitespace, and BPE pieces can span it.
+    let space = "▁".as_bytes();
+    let spans_space = |text: &[u8]| {
+        text.find_iter(space).any(|i| {
+            // where i is location of a space:
+            if treat_whitespace_as_suffix {
+                // for suffix whitespace: if there's text after the space and it is followed by a non-space
+                text.len() > i + space.len() && !text[i + space.len()..].starts_with(space)
+            } else {
+                // for prefix whitespace: if space is not at the start and is preceded by a non-space
+                i > 0 && !text[..i].ends_with(space)
+            }
+        })
+    };
+    // for non-bpe type models or bpe models where no token contains infix spaces:
+    if model_type != ModelType::Bpe || !vocab.keys().any(|text| spans_space(text)) {
         config.split.push(Split::Pattern {
-            pattern:  if remove_extra_whitespaces {
+            // if remove_extra_whitespaces or model type is not bpe
+            pattern:  if remove_extra_whitespaces && model_type != ModelType::Bpe {
+                // then split each space
                 '▁'.into()
             } else {
+                // otherwise split on combined spaces
                 Regex::new(r"▁+")?.into()
             },
             behavior: if treat_whitespace_as_suffix {
