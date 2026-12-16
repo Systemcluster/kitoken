@@ -7,7 +7,6 @@ use core::cmp::Ordering;
 use core::fmt::Debug;
 
 use bstr::ByteSlice;
-use hashbrown::HashSet;
 use orx_priority_queue::{DaryHeapOfIndices, PriorityQueue, PriorityQueueDecKey};
 
 use crate::bytemap::ByteMap;
@@ -42,16 +41,14 @@ struct MergePriority {
 }
 
 type VocabMap = ByteMap<TokenId>;
-type TokenSet = HashSet<TokenId>;
 type RankMap = ByteMap<TokenRank>;
 type PieceHeap = DaryHeapOfIndices<u32, MergePriority, 4>;
 
 /// BytePair and CharPair encoder.
 #[derive(Clone)]
 pub(crate) struct BytePair {
-    vocab:       VocabMap,
-    ranks:       RankMap,
-    unreachable: TokenSet,
+    vocab: VocabMap,
+    ranks: RankMap,
 
     unknown:     Option<SpecialToken>,
     end_of_word: Option<String>,
@@ -67,7 +64,6 @@ impl Debug for BytePair {
         f.debug_struct("BytePair")
             .field("vocab", &format!("VocabMap({})", self.vocab.len()))
             .field("ranks", &format!("RankMap({})", self.ranks.len()))
-            .field("unreachable", &format!("TokenSet({})", self.unreachable.len()))
             .field("unknown", &self.unknown)
             .field("end_of_word", &self.end_of_word)
             .field("chars", &self.chars)
@@ -149,61 +145,16 @@ impl BytePair {
         let min_token_bytes = vocab.keys().map(|k| k.len()).min().unwrap().max(1);
         let fallback = config.fallback.clone();
 
-        let mut encoder = Self {
+        Ok(Self {
             vocab,
             ranks,
-            unreachable: TokenSet::default(),
             unknown,
             end_of_word,
             chars,
             fallback,
             max_token_bytes,
             min_token_bytes,
-        };
-        if chars {
-            encoder.unreachable = encoder.unreachable_tokens();
-        }
-        Ok(encoder)
-    }
-
-    /// Returns the tokens that are not produced by merging their own characters.
-    ///
-    /// In character mode, a part matching a token is only encoded as that token if the merges produce it, matching SentencePiece.
-    /// Vocabularies can contain tokens that no sequence of merges reaches, for example when every split of a token has a lower merge priority than the merges forming its halves.
-    #[inline(never)]
-    #[cold]
-    fn unreachable_tokens(&self) -> TokenSet {
-        let mut buffer = Vec::with_capacity(Self::ENCODE_BUFFER_SIZE);
-        let mut heap = PieceHeap::with_index_bound(Self::ENCODE_BUFFER_SIZE);
-        let mut state = Vec::with_capacity(Self::ENCODE_BUFFER_SIZE);
-        let mut indices = Vec::with_capacity(Self::ENCODE_BUFFER_SIZE);
-        let mut result = Vec::with_capacity(Self::ENCODE_BUFFER_SIZE);
-        let end_of_word = self.end_of_word.as_deref().unwrap_or_default().as_bytes();
-        let mut unreachable = TokenSet::default();
-        for (bytes, token) in self.vocab.iter() {
-            let Some(Ok(text)) = bytes.strip_suffix(end_of_word).map(core::str::from_utf8) else {
-                continue;
-            };
-            if text.chars().nth(2).is_none() {
-                continue;
-            }
-            indices.extend(text.char_indices().map(|(s, c)| (s as u32, c.len_utf8() as u32)));
-            result.clear();
-            let encoded = self.encode_chars_part(
-                bytes,
-                &mut buffer,
-                &mut heap,
-                &mut state,
-                &mut indices,
-                &mut result,
-                &[],
-            );
-            buffer.clear();
-            if encoded.is_err() || result != [token] {
-                unreachable.insert(token);
-            }
-        }
-        unreachable
+        })
     }
 }
 impl BytePair {
@@ -268,10 +219,11 @@ impl BytePair {
                 result.push(part.special);
                 continue;
             }
+            // Longer parts go through the merges, which don't produce every token of a vocabulary
             if part.len() <= self.max_token_bytes
                 && part.len() >= self.min_token_bytes
                 && let Some(&token) = self.vocab.get(part.as_bytes())
-                && !self.unreachable.contains(&token)
+                && part[..part.len() - end_of_word_len].chars().nth(2).is_none()
             {
                 result.push(token);
                 continue;
@@ -281,33 +233,28 @@ impl BytePair {
                     .char_indices()
                     .map(|(s, _, c)| (s as u32, c.len_utf8() as u32)),
             );
-            self.encode_chars_part(
-                part.as_bytes(),
-                &mut buffer,
-                &mut heap,
-                &mut state,
-                &mut indices,
-                result,
-                fallback,
-            )?;
+            if indices.len() > Self::ENCODE_LINEAR_CHAR_LIMIT {
+                self.encode_pairs_heap(
+                    part.as_bytes(),
+                    &mut buffer,
+                    &mut heap,
+                    &mut state,
+                    result,
+                    indices.drain(..),
+                    fallback,
+                )?;
+            } else {
+                self.encode_pairs(
+                    part.as_bytes(),
+                    &mut buffer,
+                    result,
+                    indices.drain(..).map(|(i, _)| i),
+                    fallback,
+                )?;
+            }
             buffer.clear();
         }
         Ok(())
-    }
-
-    /// Encodes the given part into a sequence of tokens starting at the given characters.
-    #[inline(always)]
-    #[allow(clippy::too_many_arguments)]
-    fn encode_chars_part(
-        &self, part: &[u8], buffer: &mut Vec<RankedPart>, heap: &mut PieceHeap,
-        state: &mut Vec<PartState>, indices: &mut Vec<(u32, u32)>, result: &mut Vec<TokenId>,
-        fallback: &[Fallback],
-    ) -> Result<(), EncodeError> {
-        if indices.len() > Self::ENCODE_LINEAR_CHAR_LIMIT {
-            self.encode_pairs_heap(part, buffer, heap, state, result, indices.drain(..), fallback)
-        } else {
-            self.encode_pairs(part, buffer, result, indices.drain(..).map(|(i, _)| i), fallback)
-        }
     }
 }
 impl BytePair {
