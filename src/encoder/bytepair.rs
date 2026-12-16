@@ -1,10 +1,12 @@
 //! BytePair and CharPair encoder.
 
+use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt::Debug;
+use core::sync::atomic::{AtomicU8, Ordering as AtomicOrdering};
 
 use bstr::ByteSlice;
 use orx_priority_queue::{DaryHeapOfIndices, PriorityQueue, PriorityQueueDecKey};
@@ -44,11 +46,42 @@ type VocabMap = ByteMap<TokenId>;
 type RankMap = ByteMap<TokenRank>;
 type PieceHeap = DaryHeapOfIndices<u32, MergePriority, 4>;
 
+/// Token reachability list.
+/// Stores whether tokens are produced by merging their own characters.
+struct ReachableMap(Box<[AtomicU8]>);
+impl ReachableMap {
+    const NO: u8 = 2;
+    const UNKNOWN: u8 = 0;
+    const YES: u8 = 1;
+
+    fn new(len: usize) -> Self {
+        Self((0..len).map(|_| AtomicU8::new(Self::UNKNOWN)).collect())
+    }
+
+    #[inline(always)]
+    fn get(&self, token: TokenId) -> u8 {
+        self.0.get(token as usize).map_or(Self::NO, |s| s.load(AtomicOrdering::Relaxed))
+    }
+
+    #[inline(always)]
+    fn set(&self, token: TokenId, value: bool) {
+        if let Some(s) = self.0.get(token as usize) {
+            s.store(if value { Self::YES } else { Self::NO }, AtomicOrdering::Relaxed);
+        }
+    }
+}
+impl Clone for ReachableMap {
+    fn clone(&self) -> Self {
+        Self(self.0.iter().map(|s| AtomicU8::new(s.load(AtomicOrdering::Relaxed))).collect())
+    }
+}
+
 /// BytePair and CharPair encoder.
 #[derive(Clone)]
 pub(crate) struct BytePair {
     vocab: VocabMap,
     ranks: RankMap,
+    cache: ReachableMap,
 
     unknown:     Option<SpecialToken>,
     end_of_word: Option<String>,
@@ -64,6 +97,7 @@ impl Debug for BytePair {
         f.debug_struct("BytePair")
             .field("vocab", &format!("VocabMap({})", self.vocab.len()))
             .field("ranks", &format!("RankMap({})", self.ranks.len()))
+            .field("cache", &format!("Cache({})", self.cache.0.len()))
             .field("unknown", &self.unknown)
             .field("end_of_word", &self.end_of_word)
             .field("chars", &self.chars)
@@ -145,9 +179,15 @@ impl BytePair {
         let min_token_bytes = vocab.keys().map(|k| k.len()).min().unwrap().max(1);
         let fallback = config.fallback.clone();
 
+        let cache = ReachableMap::new(if chars {
+            vocab.iter().map(|(_, t)| t as usize + 1).max().unwrap_or(0)
+        } else {
+            0
+        });
         Ok(Self {
             vocab,
             ranks,
+            cache,
             unknown,
             end_of_word,
             chars,
@@ -219,14 +259,25 @@ impl BytePair {
                 result.push(part.special);
                 continue;
             }
-            // Longer parts go through the merges, which don't produce every token of a vocabulary
+            let mut check = None;
             if part.len() <= self.max_token_bytes
                 && part.len() >= self.min_token_bytes
                 && let Some(&token) = self.vocab.get(part.as_bytes())
-                && part[..part.len() - end_of_word_len].chars().nth(2).is_none()
             {
-                result.push(token);
-                continue;
+                match self.cache.get(token) {
+                    ReachableMap::YES => {
+                        result.push(token);
+                        continue;
+                    }
+                    ReachableMap::UNKNOWN => {
+                        if part[..part.len() - end_of_word_len].chars().nth(2).is_none() {
+                            result.push(token);
+                            continue;
+                        }
+                        check = Some((token, result.len()));
+                    }
+                    _ => {}
+                }
             }
             indices.extend(
                 part[..part.len() - end_of_word_len]
@@ -253,6 +304,9 @@ impl BytePair {
                 )?;
             }
             buffer.clear();
+            if let Some((token, start)) = check {
+                self.cache.set(token, result[start..] == [token]);
+            }
         }
         Ok(())
     }
