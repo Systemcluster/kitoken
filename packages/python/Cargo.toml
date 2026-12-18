@@ -21,7 +21,7 @@ crate-type = ["cdylib"]
 kitoken = { path = "../..", default-features = false, features = ["all"] }
 
 log = { version = "0.4.33" }
-pyo3 = { version = "0.29.0", features = [
+pyo3 = { version = "0.30.1", features = [
     "abi3",
     "abi3-py310",
     "serde",
@@ -29,7 +29,7 @@ pyo3 = { version = "0.29.0", features = [
     "generate-import-lib",
     "either",
 ] }
-pyo3-log = "0.13.4"
+pyo3-log = "0.13.5"
 serde-pyobject = "0.8.0"
 either = "1.17.0"
 

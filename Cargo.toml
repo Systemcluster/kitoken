@@ -111,7 +111,7 @@ unstable = []
 
 bstr = { version = "1.12", default-features = false, features = ["alloc"] }
 log = { version = "0.4" }
-fancy-regex = { version = "0.18", default-features = false }
+fancy-regex = { version = "0.21", default-features = false }
 regex-automata = { version = "0.4", default-features = false, features = [
     "alloc",
     "syntax",
@@ -130,7 +130,7 @@ regex-syntax = { version = "0.8", default-features = false, features = [
 ] }
 hashbrown = { version = "0.17", default-features = false, features = ["default-hasher", "inline-more", "allocator-api2"] }
 once_cell = { version = "1.21", default-features = false, features = ["alloc", "race"] }
-itertools = { version = "0.15", default-features = false, features = ["use_alloc"] }
+itertools = { version = "0.16", default-features = false, features = ["use_alloc"] }
 orx-priority-queue = { version = "1.8", default-features = false }
 memchr = { version = "2.8", default-features = false, features = ["alloc"] }
 derive_more = { version = "2.1", default-features = false, features = ["deref", "deref_mut", "as_ref", "index", "index_mut"] }
@@ -157,7 +157,7 @@ sentencepiece-model = { version = "0.1", default-features = false, optional = tr
 serde_json = { version = "1.0", default-features = false, features = ["alloc"], optional = true }
 
 # optional dependencies for the multiversion feature
-multiversion = { version = "0.8", default-features = false, optional = true }
+multiversion = { version = "0.9", default-features = false, optional = true }
 
 # optional dependencies for the web feature
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls", "system-proxy"], optional = true }
