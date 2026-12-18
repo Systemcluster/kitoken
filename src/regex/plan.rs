@@ -145,9 +145,22 @@ impl SplitPlan {
         Some(Self(Plan::Runs(Arc::new(runs))))
     }
 
+    pub(super) fn fused_matches<'a>(
+        &'a self, text: &'a str,
+    ) -> Option<impl Iterator<Item = (usize, usize)> + 'a> {
+        match &self.0 {
+            Plan::Fused(scanner) => Some(scanner.matches(text)),
+            Plan::Runs(_) => None,
+        }
+    }
+
     pub(super) fn find_iter(&self, text: &str) -> Option<Vec<(usize, usize)>> {
         match &self.0 {
-            Plan::Fused(scanner) => Some(scanner.find_iter(text)),
+            Plan::Fused(scanner) => {
+                let mut matches = Vec::with_capacity(text.len() / 6);
+                matches.extend(scanner.matches(text));
+                Some(matches)
+            }
             Plan::Runs(runs) => runs.find_iter(text),
         }
     }

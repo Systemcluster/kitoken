@@ -169,6 +169,46 @@ impl Configuration {
         matches
     }
 
+    #[inline(always)]
+    pub(crate) fn for_each_piece<'a, E>(
+        &self, text: &'a str, mut visit: impl FnMut(&'a str) -> Result<(), E>,
+    ) -> Result<(), E> {
+        if text.is_empty() {
+            return Ok(());
+        }
+        if self.split.is_empty() {
+            return visit(text);
+        }
+        if let [
+            Split::Pattern {
+                pattern: SplitPattern::Regex(regex),
+                behavior: behavior @ (SplitBehavior::Match | SplitBehavior::Isolate),
+            },
+        ] = self.split.as_slice()
+            && let Some(matches) = regex.fused_matches(text)
+        {
+            let isolate = *behavior == SplitBehavior::Isolate;
+            let mut pos = 0;
+            for (start, end) in matches {
+                if isolate && pos < start {
+                    visit(&text[pos..start])?;
+                }
+                visit(&text[start..end])?;
+                pos = end;
+            }
+            if isolate && pos < text.len() {
+                visit(&text[pos..])?;
+            }
+        } else {
+            for (start, end) in self.split(text) {
+                if start < end {
+                    visit(&text[start..end])?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Processes the tokens after tokenization.
     #[inline(never)]
     pub fn process(&self, tokens: &mut Vec<TokenId>) {

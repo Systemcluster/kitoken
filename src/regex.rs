@@ -61,6 +61,13 @@ impl Regex {
     }
 
     #[inline(always)]
+    pub(crate) fn fused_matches<'a>(
+        &'a self, text: &'a str,
+    ) -> Option<impl Iterator<Item = (usize, usize)> + 'a> {
+        self.plan.as_ref()?.fused_matches(text)
+    }
+
+    #[inline(always)]
     pub(crate) fn find_iter(&self, text: &str) -> Vec<(usize, usize)> {
         if let Some(scanner) = &self.metaspace {
             return scanner.find_iter(text);

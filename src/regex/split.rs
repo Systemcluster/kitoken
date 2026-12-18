@@ -319,19 +319,22 @@ impl SplitScanner {
         start
     }
 
-    pub(super) fn find_iter(&self, text: &str) -> Vec<(usize, usize)> {
-        let mut matches = Vec::with_capacity(text.len() / 6);
+    pub(super) fn matches<'a>(
+        &'a self, text: &'a str,
+    ) -> impl Iterator<Item = (usize, usize)> + 'a {
         let mut pos = 0;
-        while pos < text.len() {
-            let end = self.end(text, pos);
-            if end > pos {
-                matches.push((pos, end));
-                pos = end;
-            } else {
+        core::iter::from_fn(move || {
+            while pos < text.len() {
+                let start = pos;
+                let end = self.end(text, start);
+                if end > start {
+                    pos = end;
+                    return Some((start, end));
+                }
                 pos += self.at(text, pos).1;
             }
-        }
-        matches
+            None
+        })
     }
 }
 

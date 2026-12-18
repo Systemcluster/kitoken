@@ -5,12 +5,10 @@ use alloc::vec::Vec;
 use core::cmp::Ordering;
 use core::fmt::Debug;
 
-use bstr::ByteSlice;
-
 use crate::bytemap::ByteMap;
 use crate::{
-    Configuration, EncodeError, Encoder, Fallback, InitializationError, Model, Scores,
-    SpecialToken, SpecialTokenKind, SpecialVocab, TextPart, Token, TokenId, TokenScore, Vocab,
+    Configuration, EncodeError, EncodeInput, Encoder, Fallback, InitializationError, Model, Scores,
+    SpecialToken, SpecialTokenKind, SpecialVocab, Token, TokenId, TokenScore, Vocab,
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -54,11 +52,18 @@ impl Debug for Unigram {
 }
 impl Encoder for Unigram {
     #[inline(always)]
-    fn encode(&self, text: &str, parts: &mut [TextPart]) -> Result<Vec<TokenId>, EncodeError> {
-        let mut result =
-            Vec::with_capacity(text.len() / self.min_token_bytes + self.max_token_bytes);
-        self.encode_chars(parts, &self.fallback, &mut result)?;
-        Ok(result)
+    fn encode(&self, input: EncodeInput) -> Result<Vec<TokenId>, EncodeError> {
+        let mut buffer = Vec::with_capacity(Self::ENCODE_BUFFER_SIZE);
+        input.encode(self.min_token_bytes, self.max_token_bytes, |part, result| {
+            buffer.clear();
+            self.encode_unigram(
+                part.as_bytes(),
+                &mut buffer,
+                result,
+                part.char_indices().map(|(i, _)| i),
+                &self.fallback,
+            )
+        })
     }
 
     #[inline(always)]
@@ -116,34 +121,6 @@ impl Unigram {
             max_token_bytes,
             min_token_bytes,
         })
-    }
-
-    /// Encodes the given parts into a sequence of tokens starting at individual characters.
-    #[inline(never)]
-    fn encode_chars(
-        &self, parts: &mut [TextPart], fallback: &[Fallback], result: &mut Vec<TokenId>,
-    ) -> Result<(), EncodeError> {
-        let mut buffer = Vec::with_capacity(Self::ENCODE_BUFFER_SIZE);
-        for part in parts {
-            part.offset = result.len();
-            if part.special != Token::INVALID {
-                result.push(part.special);
-                continue;
-            }
-            if let Some(cached) = &part.cached {
-                result.extend_from_slice(cached);
-                continue;
-            }
-            self.encode_unigram(
-                part.as_bytes(),
-                &mut buffer,
-                result,
-                part.char_indices().map(|(i, _, _)| i),
-                fallback,
-            )?;
-            buffer.clear();
-        }
-        Ok(())
     }
 
     /// Encodes the given piece into a sequence of tokens using the unigram algorithm.

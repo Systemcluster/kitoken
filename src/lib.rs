@@ -318,39 +318,35 @@ impl Kitoken {
     pub fn encode(
         &self, text: impl AsRef<str>, encode_specials: impl SpecialTokenKinds,
     ) -> Result<Vec<TokenId>, EncodeError> {
-        self.inner_encode(text, encode_specials.as_kinds(&self.meta))
+        self.inner_encode(text.as_ref(), encode_specials.as_kinds(&self.meta))
     }
 
     #[inline(never)]
     fn inner_encode(
-        &self, text: impl AsRef<str>, encode_specials: &[SpecialTokenKind],
+        &self, text: &str, encode_specials: &[SpecialTokenKind],
     ) -> Result<Vec<TokenId>, EncodeError> {
-        let text = text.as_ref();
-        let mut extracted = if self.extract_split.is_empty() {
-            Vec::with_capacity(0)
+        let extracted = if self.extract_split.is_empty() {
+            Vec::new()
         } else {
-            let mut extracted = self.extract_split.find_iter(text);
-            extracted.reverse();
-            extracted
+            self.extract_split.find_iter(text)
         };
         let mut parts = Vec::with_capacity(extracted.len() * 2 + 1);
         let mut posit = 0;
-        while posit < text.len() {
-            if let Some(next) = extracted.pop() {
-                if next.0 > posit {
-                    parts.push(TextPart::new(&text[posit..next.0], Token::INVALID));
-                }
-                let special = &self.specials[&text.as_bytes()[next.0..next.1]];
-                if encode_specials.contains(&special.kind) {
-                    parts.push(TextPart::new(&text[next.0..next.1], special.id));
-                } else {
-                    parts.push(TextPart::new(&text[next.0..next.1], Token::INVALID));
-                }
-                posit = next.1;
-            } else {
-                parts.push(TextPart::new(&text[posit..], Token::INVALID));
-                posit = text.len();
+        for (start, end) in extracted {
+            if start > posit {
+                parts.push(TextPart::new(&text[posit..start], Token::INVALID));
             }
+            let special = &self.specials[&text.as_bytes()[start..end]];
+            let id = if encode_specials.contains(&special.kind) {
+                special.id
+            } else {
+                Token::INVALID
+            };
+            parts.push(TextPart::new(&text[start..end], id));
+            posit = end;
+        }
+        if posit < text.len() {
+            parts.push(TextPart::new(&text[posit..], Token::INVALID));
         }
         // Normalization depends on the position of the part and splitting on the encoded special kinds.
         let kinds = encode_specials.iter().fold(0, |kinds, kind| kinds | 1 << *kind as u8);
@@ -373,62 +369,16 @@ impl Kitoken {
             let position_end = if end == text.len() { usize::MAX } else { end };
             self.config.normalize(&mut part.text, start..position_end);
         }
-        let mut bounds = Vec::with_capacity(parts.len() + 1);
-        let mut parts = parts.iter().fold(Vec::with_capacity(text.len() / 6), |mut acc, part| {
-            bounds.push(acc.len());
-            let mut specials = if part.special != Token::INVALID || part.cached.is_some() {
-                acc.push(part.clone());
-                return acc;
-            } else if self.special_split.is_empty() {
-                Vec::with_capacity(0)
-            } else {
-                let mut specials = self
-                    .special_split
-                    .find_iter(&part.text)
-                    .into_iter()
-                    .map(|(start, end)| {
-                        (start, end, &self.specials[part.text[start..end].as_bytes()])
-                    })
-                    .filter(|(_, _, special)| encode_specials.contains(&special.kind))
-                    .collect::<Vec<_>>();
-                specials.reverse();
-                specials
-            };
-            let mut posit = 0;
-            while posit < part.text.len() {
-                if let Some(next) = specials.pop() {
-                    if next.0 > posit {
-                        for (start, end) in self.config.split(&part.text[posit..next.0]) {
-                            if end > start {
-                                acc.push(TextPart::new(
-                                    &part.text[posit + start..posit + end],
-                                    Token::INVALID,
-                                ));
-                            }
-                        }
-                    }
-                    acc.push(TextPart::new(&part.text[next.0..next.1], next.2.id));
-                    posit = next.1;
-                } else {
-                    for (start, end) in self.config.split(&part.text[posit..part.text.len()]) {
-                        if end > start {
-                            acc.push(TextPart::new(
-                                &part.text[posit + start..posit + end],
-                                Token::INVALID,
-                            ));
-                        }
-                    }
-                    posit = part.text.len();
-                }
-            }
-            acc
-        });
-        bounds.push(parts.len());
-        let mut result = self.encoder.encode(text, &mut parts)?;
+        let mut result = self.encoder.encode(EncodeInput {
+            tokenizer: self,
+            parts: &mut parts,
+            encode_specials,
+            len: text.len(),
+        })?;
         if let Some(cache) = &self.cache {
             let offset = |i: usize| parts.get(i).map_or(result.len(), |part| part.offset);
             for (i, raw, context) in misses {
-                cache.insert(raw, context, &result[offset(bounds[i])..offset(bounds[i + 1])]);
+                cache.insert(raw, context, &result[offset(i)..offset(i + 1)]);
             }
         }
         self.config.process(&mut result);

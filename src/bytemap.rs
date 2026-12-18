@@ -29,9 +29,15 @@ impl<V: Clone + Copy> ByteMap<V> {
 
     #[inline(always)]
     fn packed(key: &[u8]) -> u64 {
-        let mut bytes = [0; 8];
-        bytes[..key.len()].copy_from_slice(key);
-        u64::from_ne_bytes(bytes)
+        // Lengths have separate maps, so the two loads can overlap.
+        if key.len() >= 4 {
+            let lo = u32::from_ne_bytes(key[..4].try_into().unwrap());
+            let hi = u32::from_ne_bytes(key[key.len() - 4..].try_into().unwrap());
+            u64::from(lo) | (u64::from(hi) << 32)
+        } else {
+            let lo = u16::from_ne_bytes(key[..2].try_into().unwrap());
+            u64::from(lo) | (u64::from(key[key.len() - 1]) << 16)
+        }
     }
 
     #[inline(always)]

@@ -7,12 +7,10 @@ use core::cmp::Ordering;
 use core::fmt::Debug;
 use core::iter::Peekable;
 
-use bstr::ByteSlice;
-
 use crate::bytemap::ByteMap;
 use crate::{
-    Configuration, EncodeError, Encoder, Fallback, InsertionPosition, Model, SpecialToken,
-    SpecialTokenKind, SpecialVocab, TextPart, Token, TokenId, Vocab,
+    Configuration, EncodeError, EncodeInput, Encoder, Fallback, InsertionPosition, Model,
+    SpecialToken, SpecialTokenKind, SpecialVocab, Token, TokenId, Vocab,
 };
 
 type VocabMap = ByteMap<TokenId>;
@@ -48,11 +46,15 @@ impl Debug for WordPiece {
 }
 impl Encoder for WordPiece {
     #[inline(always)]
-    fn encode(&self, text: &str, parts: &mut [TextPart]) -> Result<Vec<TokenId>, EncodeError> {
-        let mut result =
-            Vec::with_capacity(text.len() / self.min_token_bytes + self.max_token_bytes);
-        self.encode_chars(parts, &self.fallback, &mut result)?;
-        Ok(result)
+    fn encode(&self, input: EncodeInput) -> Result<Vec<TokenId>, EncodeError> {
+        input.encode(self.min_token_bytes, self.max_token_bytes, |part, result| {
+            self.encode_wordpiece(
+                part.as_bytes(),
+                result,
+                part.char_indices().map(|(i, c)| (i, i + c.len_utf8())),
+                self.fallback.iter().copied().peekable(),
+            )
+        })
     }
 
     #[inline(always)]
@@ -138,31 +140,6 @@ impl WordPiece {
             max_token_bytes,
             min_token_bytes,
         }
-    }
-
-    /// Encodes the given parts into a sequence of tokens starting at individual characters.
-    #[inline(never)]
-    fn encode_chars(
-        &self, parts: &mut [TextPart], fallback: &[Fallback], result: &mut Vec<TokenId>,
-    ) -> Result<(), EncodeError> {
-        for part in parts {
-            part.offset = result.len();
-            if part.special != Token::INVALID {
-                result.push(part.special);
-                continue;
-            }
-            if let Some(cached) = &part.cached {
-                result.extend_from_slice(cached);
-                continue;
-            }
-            self.encode_wordpiece(
-                part.as_bytes(),
-                result,
-                part.char_indices().map(|(i, e, _)| (i, e)),
-                fallback.iter().copied().peekable(),
-            )?;
-        }
-        Ok(())
     }
 
     /// Encodes the given bytes into a sequence of tokens using the WordPiece algorithm.

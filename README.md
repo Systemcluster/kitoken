@@ -139,12 +139,23 @@ the scanner, and it remains single-threaded. Character-BPE conversion splits
 at metaspace boundaries only when the vocabulary proves that merges cannot
 cross them, retaining exceptions for tokens spanning words.
 
-BPE uses direct byte and byte-pair lookups, packed short-token keys, and a
-bounded per-call memo for repeated multi-token pieces. The memo borrows input
+Encoders consume pieces borrowed from normalized text. A single fused `Match`
+or `Isolate` split streams directly into the encoder without collecting match
+ranges or allocating a part per word. Cache offsets belong to the raw parts
+between extracted special tokens, not to individual words.
+
+BPE stores token IDs and merge ranks together. It uses direct lookups for
+bytes, byte pairs and three-byte UTF-8 sequences, packed short-token keys,
+and a bounded per-call memo for repeated multi-token pieces. The memo borrows input
 and reuses ranges in the output rather than allocating token vectors. It is
 discarded after each encoding call and is independent of the raw-part cache.
-These lookup accelerators trade additional model memory for throughput; the
-compiled classification tables are shared by regex clones.
+
+For short non-ASCII pieces, byte BPE can start with pairs and three-byte
+characters already merged. Vocabulary-derived priority bounds on both sides
+must rule out competing merges, including ones that would become available
+too early. Otherwise the encoder starts from individual bytes. Long pieces
+use the heap directly. The direct BPE tables use up to 1.5 MiB per model;
+the compiled classification tables are shared by regex clones.
 
 ### Measuring single-threaded encoding
 
@@ -224,6 +235,21 @@ remains about 3% slower in this comparison. All 24 full-document model/corpus
 comparisons retained their token checksums. Cold-start peak process memory
 was roughly unchanged for Llama and slightly lower for Mistral and Kimi. These are native,
 single-threaded, raw-part-cache-disabled measurements, not competitor results.
+
+Against `d472495` on Windows x64 (Ryzen 9 9950X3D2), the streaming and BPE
+changes gave these full-document MB/s medians over three alternating paired
+runs with the `performance` profile, `CACHE_CAPACITY=0` and `ITERS=3`:
+
+| Model | English before | English after | Japanese before | Japanese after |
+| --- | ---: | ---: | ---: | ---: |
+| Llama 4 (Tokenizers) | 134.84 | 208.87 | 25.54 | 110.81 |
+| cl100k (Tiktoken) | 146.98 | 233.72 | 28.63 | 116.93 |
+| GPT-2 (Tokenizers) | 126.18 | 199.19 | 37.99 | 49.19 |
+| Gemma 3 (SentencePiece) | 58.03 | 68.29 | 59.97 | 80.18 |
+
+The same four models improved by 13–55% on `utf8_sequence_0x10ffff.txt`.
+Checksums matched for all 12 full documents and eight English and Japanese
+line-by-line comparisons.
 
 ### Benchmarks
 
