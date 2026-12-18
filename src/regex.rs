@@ -7,8 +7,12 @@ use alloc::borrow::Cow;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 
+mod plan;
 mod split;
-use split::{MetaspaceScanner, SplitScanner};
+use plan::SplitPlan;
+#[cfg(test)]
+mod plan_tests;
+use split::MetaspaceScanner;
 
 #[cfg(feature = "serialization")]
 use serde::{Deserialize, Serialize};
@@ -34,28 +38,37 @@ impl Debug for RegexError {
 pub struct Regex {
     pub(crate) pattern: String,
     pub(crate) regex:   fancy_regex::Regex,
-    scanner:            Option<SplitScanner>,
     metaspace:          Option<MetaspaceScanner>,
+    plan:               Option<SplitPlan>,
 }
 #[allow(dead_code)]
 impl Regex {
     #[inline(always)]
     pub fn new(pattern: &str) -> Result<Self, RegexError> {
+        let regex = fancy_regex::Regex::new(pattern).map_err(|e| RegexError(e.to_string()))?;
+        let metaspace = MetaspaceScanner::new(pattern);
+        let plan = if metaspace.is_none() {
+            SplitPlan::new(pattern)
+        } else {
+            None
+        };
         Ok(Self {
-            pattern:   pattern.to_string(),
-            regex:     fancy_regex::Regex::new(pattern).map_err(|e| RegexError(e.to_string()))?,
-            scanner:   SplitScanner::new(pattern),
-            metaspace: MetaspaceScanner::new(pattern),
+            pattern: pattern.to_string(),
+            regex,
+            metaspace,
+            plan,
         })
     }
 
     #[inline(always)]
     pub(crate) fn find_iter(&self, text: &str) -> Vec<(usize, usize)> {
-        if let Some(scanner) = &self.scanner {
-            return scanner.find_iter(text);
-        }
         if let Some(scanner) = &self.metaspace {
             return scanner.find_iter(text);
+        }
+        if let Some(plan) = &self.plan
+            && let Some(matches) = plan.find_iter(text)
+        {
+            return matches;
         }
         self.regex
             .find_iter(text)

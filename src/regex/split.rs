@@ -3,7 +3,7 @@ use alloc::vec;
 use alloc::vec::Vec;
 
 use once_cell::race::OnceBox;
-use regex_syntax::hir::{Class, HirKind};
+use regex_syntax::hir::{Class, ClassUnicode, HirKind};
 
 const LETTER: u8 = 1;
 const NUMBER: u8 = 2;
@@ -11,52 +11,36 @@ const SPACE: u8 = 4;
 const LOWER: u8 = 8;
 const UPPER: u8 = 16;
 const MARK: u8 = 32;
+const HAN: u8 = 64;
 
-const GPT2: &str = r"'(?:[sdmt]|ll|ve|re)|\s?\p{L}+|\s?\p{N}+|\s?[^\s\p{L}\p{N}]+";
-const CL100K: &str = r"'(?i:[sdmt]|ll|ve|re)|[^\r\n\p{L}\p{N}]?+\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]++[\r\n]*|\s*[\r\n]|\s+(?!\S)";
-const LLAMA3: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
-const O200K: &str = r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)";
-const QWEN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
-
-#[derive(Clone, Copy)]
-enum Kind {
-    Gpt2,
-    Cl100k,
-    O200k,
-    Qwen,
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Kind {
+    WhitespacePrefix,
+    Letters,
+    Cased,
+    MarkedLetters,
 }
 
-/// Exact scanners for known patterns; all other expressions use the regex engine.
+/// Fused execution for compatible ordered branches proven by the AST compiler.
 #[derive(Clone, Copy)]
 pub(super) struct SplitScanner {
     kind:           Kind,
     trailing_space: bool,
     slash:          bool,
+    number_limit:   usize,
+    contractions:   bool,
     classes:        &'static [u8],
 }
 
 impl SplitScanner {
-    pub(super) fn new(pattern: &str) -> Option<Self> {
-        let (kind, trailing_space, slash) = if pattern == GPT2 {
-            (Kind::Gpt2, false, false)
-        } else if pattern == CL100K {
-            (Kind::Cl100k, false, false)
-        } else if pattern == LLAMA3 {
-            (Kind::Cl100k, true, false)
-        } else if pattern == QWEN {
-            (Kind::Qwen, true, false)
-        } else {
-            let (pattern, trailing_space) = pattern
-                .strip_suffix(r"|\s+")
-                .map_or((pattern, false), |pattern| (pattern, true));
-            if pattern == O200K {
-                (Kind::O200k, trailing_space, true)
-            } else if pattern == O200K.replace(r"[\r\n/]", r"[\r\n]") {
-                (Kind::O200k, trailing_space, false)
-            } else {
-                return None;
-            }
-        };
+    pub(super) fn new(
+        kind: Kind, trailing_space: bool, slash: bool, number_limit: usize, contractions: bool,
+        han: Option<&ClassUnicode>,
+    ) -> Self {
+        log::debug!(
+            "Compiled fused split scanner: {kind:?}, digits={number_limit}, contractions={contractions}, han={}, slash={slash}, trailing_space={trailing_space}",
+            han.is_some()
+        );
         static CLASSES: OnceBox<Vec<u8>> = OnceBox::new();
         let classes = CLASSES.get_or_init(|| {
             let mut classes = vec![0; 0x110000];
@@ -81,12 +65,29 @@ impl SplitScanner {
             }
             Box::new(classes)
         });
-        Some(Self {
+        let classes = if let Some(han) = han {
+            // Fusion only passes the complete Han class, so this table is shared.
+            static HAN_CLASSES: OnceBox<Vec<u8>> = OnceBox::new();
+            HAN_CLASSES.get_or_init(|| {
+                let mut classes = classes.to_vec();
+                for range in han.ranges() {
+                    for entry in &mut classes[range.start() as usize..=range.end() as usize] {
+                        *entry = (*entry & !(LOWER | UPPER)) | HAN;
+                    }
+                }
+                Box::new(classes)
+            })
+        } else {
+            classes
+        };
+        Self {
             kind,
             trailing_space,
             slash,
+            number_limit,
+            contractions,
             classes,
-        })
+        }
     }
 
     #[inline(always)]
@@ -170,13 +171,16 @@ impl SplitScanner {
     fn end(&self, text: &str, start: usize) -> usize {
         let bytes = text.as_bytes();
         let (class, width) = self.at(text, start);
-        if !matches!(self.kind, Kind::O200k) {
-            let end = Self::contraction(text, start, !matches!(self.kind, Kind::Gpt2));
+        if class & HAN != 0 {
+            return self.run(text, start, HAN);
+        }
+        if self.contractions && !matches!(self.kind, Kind::Cased) {
+            let end = Self::contraction(text, start, !matches!(self.kind, Kind::WhitespacePrefix));
             if end > start {
                 return end;
             }
         }
-        if matches!(self.kind, Kind::Gpt2) {
+        if matches!(self.kind, Kind::WhitespacePrefix) {
             let word = if class & SPACE != 0 {
                 start + width
             } else {
@@ -200,24 +204,32 @@ impl SplitScanner {
         }
         let prefix = class & (LETTER | NUMBER) == 0 && !matches!(bytes[start], b'\r' | b'\n');
         let word = if prefix { start + width } else { start };
-        if matches!(self.kind, Kind::O200k) {
+        if matches!(self.kind, Kind::Cased) {
             // Alternation priority and optional-prefix backtracking matter for titlecase
             // and characters (marks, modifier/other letters) shared by both case classes.
             for lower_required in [true, false] {
                 let end = self.cased_word(text, word, lower_required);
                 if end > word {
-                    return Self::contraction(text, end, true);
+                    return if self.contractions {
+                        Self::contraction(text, end, true)
+                    } else {
+                        end
+                    };
                 }
                 if prefix {
                     let end = self.cased_word(text, start, lower_required);
                     if end > start {
-                        return Self::contraction(text, end, true);
+                        return if self.contractions {
+                            Self::contraction(text, end, true)
+                        } else {
+                            end
+                        };
                     }
                 }
             }
         } else {
             let flags = LETTER
-                | if matches!(self.kind, Kind::Qwen) {
+                | if matches!(self.kind, Kind::MarkedLetters) {
                     MARK
                 } else {
                     0
@@ -226,7 +238,7 @@ impl SplitScanner {
             if end > word {
                 return end;
             }
-            if prefix && matches!(self.kind, Kind::Qwen) {
+            if prefix && matches!(self.kind, Kind::MarkedLetters) {
                 let end = self.run(text, start, flags);
                 if end > start {
                     return end;
@@ -234,13 +246,8 @@ impl SplitScanner {
             }
         }
         if class & NUMBER != 0 {
-            let limit = if matches!(self.kind, Kind::Qwen) {
-                1
-            } else {
-                3
-            };
             let mut end = start + width;
-            for _ in 1..limit {
+            for _ in 1..self.number_limit {
                 if end == text.len() {
                     break;
                 }
@@ -261,7 +268,7 @@ impl SplitScanner {
         let excluded = SPACE
             | LETTER
             | NUMBER
-            | if matches!(self.kind, Kind::Qwen) {
+            | if matches!(self.kind, Kind::MarkedLetters) {
                 MARK
             } else {
                 0
@@ -441,6 +448,12 @@ mod tests {
     use super::*;
     use alloc::string::String;
 
+    const GPT2: &str = r"'(?:[sdmt]|ll|ve|re)|\s?\p{L}+|\s?\p{N}+|\s?[^\s\p{L}\p{N}]+";
+    const CL100K: &str = r"'(?i:[sdmt]|ll|ve|re)|[^\r\n\p{L}\p{N}]?+\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]++[\r\n]*|\s*[\r\n]|\s+(?!\S)";
+    const LLAMA3: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+    const O200K: &str = r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?i:'s|'t|'re|'ve|'m|'ll|'d)?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?i:'s|'t|'re|'ve|'m|'ll|'d)?|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)";
+    const QWEN: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
+
     #[test]
     fn scanners_match_regex_boundaries() {
         let alphabet = [
@@ -482,8 +495,25 @@ mod tests {
             O200K.replace(r"[\r\n/]", r"[\r\n]"),
             alloc::format!("{O200K}|\\s+"),
             QWEN.into(),
+            O200K
+                .replace("(?i:'s|'t|'re|'ve|'m|'ll|'d)?", "")
+                .replace(r"\p{N}{1,3}", r"\p{N}"),
+            alloc::format!(
+                r"\p{{Han}}+|{}",
+                O200K
+                    .replace(
+                        r"[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]",
+                        r"[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]"
+                    )
+                    .replace(
+                        r"[\p{Ll}\p{Lm}\p{Lo}\p{M}]",
+                        r"[\p{Ll}\p{Lm}\p{Lo}\p{M}&&[^\p{Han}]]"
+                    )
+            ),
+            alloc::format!("(?:{})", LLAMA3.replace(r"\p{L}", r"\p{Letter}")),
+            O200K.replace(r"\s*[\r\n]+", r"\s*[\r\n]{1,2}"),
         ] {
-            let scanner = SplitScanner::new(&pattern).unwrap();
+            let scanner = super::super::plan::SplitPlan::new(&pattern).unwrap();
             let reference = fancy_regex::Regex::new(&pattern).unwrap();
             for text in [
                 corpus.as_str(),
@@ -500,7 +530,7 @@ mod tests {
                         (m.start(), m.end())
                     })
                     .collect::<Vec<_>>();
-                assert_eq!(scanner.find_iter(text), expected, "{pattern}: {text:?}");
+                assert_eq!(scanner.find_iter(text).unwrap(), expected, "{pattern}: {text:?}");
             }
         }
     }

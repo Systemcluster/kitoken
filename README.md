@@ -116,9 +116,26 @@ Kitoken uses merge-list-free variations of the BPE algorithm and a reversed vari
 
 The core tokenization functions are optimized for multiple CPU architectures and make use of SIMD instructions where available. Kitoken also avoids memory allocations and copying of data to great extent, and most operations are performed in-place and buffers are reused where possible.
 
-Recognized GPT-2, cl100k, Llama 3/4, o200k and Qwen split patterns use exact
-scanners with Unicode categories from the same tables as the regex engine.
-Other patterns retain the generic regex path. Character-BPE conversion splits
+Split expressions are parsed into ordered alternatives. The compiler compares
+normalized branch structure and Unicode classes, then fuses compatible
+alternatives into specialized scanners. This combines the GPT-2, cl100k,
+Llama 3/4, o200k and Qwen fast loops with support for equivalent regex spellings,
+Mistral's contraction-free words and Kimi's separate Han runs. Other supported
+expressions use the general character-run plan; no full-pattern string match
+is needed to select the fast loops.
+The compiler handles greedy and possessive runs, optional prefixes, bounded
+numbers, finite literal alternatives, optional suffixes, and single-character
+negative lookahead. Character-based dispatch skips alternatives that cannot
+match, without changing leftmost-first priority or Unicode case folding.
+Unsupported expressions (including empty matches, backreferences and general
+lookaround) retain the original regex engine. A linear scan-work budget also
+falls back to that engine when failed starts would repeatedly rescan long runs.
+
+Plans are built once per regex, with immutable lookup data shared by clones
+without locks or per-call compilation. Unicode categories come from the regex
+engine's tables; fused scanners share category tables and general plans use
+deduplicated pages. No input chunks are cached by
+the scanner, and it remains single-threaded. Character-BPE conversion splits
 at metaspace boundaries only when the vocabulary proves that merges cannot
 cross them, retaining exceptions for tokens spanning words.
 
@@ -127,7 +144,7 @@ bounded per-call memo for repeated multi-token pieces. The memo borrows input
 and reuses ranges in the output rather than allocating token vectors. It is
 discarded after each encoding call and is independent of the raw-part cache.
 These lookup accelerators trade additional model memory for throughput; the
-Unicode classification table is shared between tokenizers.
+compiled classification tables are shared by regex clones.
 
 ### Measuring single-threaded encoding
 
@@ -170,6 +187,43 @@ line-by-line model/dataset comparisons retained their baseline token checksums.
 This is not a claim of parity with every competitor: with one worker and Python
 list output, fresh Llama 4 Japanese input measured about 33 MB/s versus
 126 MB/s for toks 0.4.0. Repeated-input cache results are a separate workload.
+
+The alternative compiler was also compared against `b11793d` on the same
+machine, using the `performance` profile, `CACHE_CAPACITY=0` and `ITERS=3`.
+Medians of three alternating before/after samples gave these complete-encoding
+English results (MB/s):
+
+| Model | Before | After |
+| --- | ---: | ---: |
+| Mistral 3.5 | 69.08 | 165.30 |
+| R1 | 55.31 | 122.15 |
+| Kimi K2 | 58.45 | 154.26 |
+
+R1 and Kimi K2 Japanese throughput improved by 26% and 41%, respectively.
+All 24 model/corpus comparisons retained their baseline token checksums.
+The first compiler revision retained separate specialized scanners: replacing
+them with the general plan regressed Llama 4 English throughput by about 10%.
+Results for that revision's
+GPT-2, cl100k, Llama 4, Qwen and Gemma 3 varied by roughly -4% to +2%.
+Mistral and Kimi's exhaustive Unicode workloads remained 2-4% slower.
+These measurements do not establish parity with competing libraries.
+
+The combined revision instead selects fused scanners from compiled branch
+structure. Against the preceding implementation (specialized scanners plus a
+general-plan fallback), five alternating samples with `ITERS=10` measured:
+
+| Model / corpus | Before (MB/s) | Combined (MB/s) |
+| --- | ---: | ---: |
+| Llama 4 / English | 177.64 | 172.49 |
+| Mistral 3.5 / English | 161.43 | 169.77 |
+| Kimi K2 / English | 155.58 | 172.44 |
+| Kimi K2 / Japanese | 64.61 | 67.86 |
+
+This adds about 5% English throughput for Mistral and 11% for Kimi; Llama 4
+remains about 3% slower in this comparison. All 24 full-document model/corpus
+comparisons retained their token checksums. Cold-start peak process memory
+was roughly unchanged for Llama and slightly lower for Mistral and Kimi. These are native,
+single-threaded, raw-part-cache-disabled measurements, not competitor results.
 
 ### Benchmarks
 
