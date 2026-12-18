@@ -319,13 +319,13 @@ fn normalize_replace(
 ) {
     match pattern {
         NormalizationReplacePattern::Character(character) => {
-            *text.to_mut() = text.replace(*character, replacement);
+            *text = Cow::Owned(text.replace(*character, replacement));
         }
         NormalizationReplacePattern::String(pattern) => {
-            *text.to_mut() = text.replace(pattern, replacement);
+            *text = Cow::Owned(text.replace(pattern, replacement));
         }
         NormalizationReplacePattern::Regex(pattern) => {
-            *text.to_mut() = pattern.replace_all(text, replacement);
+            *text = Cow::Owned(pattern.replace_all(text, replacement));
         }
     }
 }

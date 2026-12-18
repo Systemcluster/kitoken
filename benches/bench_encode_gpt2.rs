@@ -25,8 +25,9 @@ fn bench_encode_pride_and_prejudice(b: &mut Criterion) {
     let mut g = b.benchmark_group("gpt2: encode pride_and_prejudice");
     g.sampling_mode(criterion::SamplingMode::Flat);
     g.bench_function("full", |b| {
-        let tokenizer =
-            Kitoken::from_tokenizers_file(bench_models_path().join(MODEL_PATH)).unwrap();
+        let tokenizer = Kitoken::from_tokenizers_file(bench_models_path().join(MODEL_PATH))
+            .unwrap()
+            .with_cache_capacity(0);
         b.iter(|| {
             for _ in 0..10 {
                 black_box(tokenizer.encode(black_box(&text), true).unwrap());
@@ -35,8 +36,9 @@ fn bench_encode_pride_and_prejudice(b: &mut Criterion) {
     });
     let lines = read_data_lines("pride_and_prejudice.txt");
     g.bench_function("lines", |b| {
-        let tokenizer =
-            Kitoken::from_tokenizers_file(bench_models_path().join(MODEL_PATH)).unwrap();
+        let tokenizer = Kitoken::from_tokenizers_file(bench_models_path().join(MODEL_PATH))
+            .unwrap()
+            .with_cache_capacity(0);
         b.iter(|| {
             for _ in 0..10 {
                 for line in &lines {
@@ -54,8 +56,9 @@ fn bench_encode_utf8_sequence_0x10ffff(b: &mut Criterion) {
     let mut g = b.benchmark_group("gpt2: encode utf8_sequence_0x10ffff");
     g.sampling_mode(criterion::SamplingMode::Flat);
     g.bench_function("full", |b| {
-        let tokenizer =
-            Kitoken::from_tokenizers_file(bench_models_path().join(MODEL_PATH)).unwrap();
+        let tokenizer = Kitoken::from_tokenizers_file(bench_models_path().join(MODEL_PATH))
+            .unwrap()
+            .with_cache_capacity(0);
         b.iter(|| {
             for _ in 0..10 {
                 black_box(tokenizer.encode(black_box(&text), true).unwrap());
@@ -71,8 +74,9 @@ fn bench_encode_wagahai(b: &mut Criterion) {
     let mut g = b.benchmark_group("gpt2: encode wagahai");
     g.sampling_mode(criterion::SamplingMode::Flat);
     g.bench_function("full", |b| {
-        let tokenizer =
-            Kitoken::from_tokenizers_file(bench_models_path().join(MODEL_PATH)).unwrap();
+        let tokenizer = Kitoken::from_tokenizers_file(bench_models_path().join(MODEL_PATH))
+            .unwrap()
+            .with_cache_capacity(0);
         b.iter(|| {
             for _ in 0..10 {
                 black_box(tokenizer.encode(black_box(&text), true).unwrap());
@@ -81,8 +85,9 @@ fn bench_encode_wagahai(b: &mut Criterion) {
     });
     let lines = read_data_lines("wagahai.txt");
     g.bench_function("lines", |b| {
-        let tokenizer =
-            Kitoken::from_tokenizers_file(bench_models_path().join(MODEL_PATH)).unwrap();
+        let tokenizer = Kitoken::from_tokenizers_file(bench_models_path().join(MODEL_PATH))
+            .unwrap()
+            .with_cache_capacity(0);
         b.iter(|| {
             for _ in 0..10 {
                 for line in &lines {

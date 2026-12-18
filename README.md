@@ -116,6 +116,61 @@ Kitoken uses merge-list-free variations of the BPE algorithm and a reversed vari
 
 The core tokenization functions are optimized for multiple CPU architectures and make use of SIMD instructions where available. Kitoken also avoids memory allocations and copying of data to great extent, and most operations are performed in-place and buffers are reused where possible.
 
+Recognized GPT-2, cl100k, Llama 3/4, o200k and Qwen split patterns use exact
+scanners with Unicode categories from the same tables as the regex engine.
+Other patterns retain the generic regex path. Character-BPE conversion splits
+at metaspace boundaries only when the vocabulary proves that merges cannot
+cross them, retaining exceptions for tokens spanning words.
+
+BPE uses direct byte and byte-pair lookups, packed short-token keys, and a
+bounded per-call memo for repeated multi-token pieces. The memo borrows input
+and reuses ranges in the output rather than allocating token vectors. It is
+discarded after each encoding call and is independent of the raw-part cache.
+These lookup accelerators trade additional model memory for throughput; the
+Unicode classification table is shared between tokenizers.
+
+### Measuring single-threaded encoding
+
+Use the `performance` profile for native throughput. The encoding example and
+Criterion benchmarks disable the raw-part cache so repeated documents still
+exercise normalization, splitting and BPE:
+
+```shell
+MODEL=tokenizers/llama4.json DATASET=pride_and_prejudice.txt ITERS=10 \
+  cargo run --profile performance --example encode
+```
+
+`MODEL` is relative to `tests/models`, and `DATASET` to `benches/data` (absolute
+paths also work). Set `LINES=1` to encode separate lines, or
+`CACHE_CAPACITY=1024` to measure repeated-input caching separately. The example
+reports first-pass latency, a token checksum, and repeated-pass throughput.
+
+Compare identical model files and input bytes, verify token IDs outside the
+timer, and distinguish fresh inputs from cache-warmed replays. In Python,
+materialize the same output type for every library: timing an encoding handle
+or NumPy array is not equivalent to constructing a Python list. Force competing
+libraries to one worker, including libraries that parallelize a single input.
+End-to-end throughput, rather than a split or merge microbenchmark, is the
+acceptance measure.
+
+On an Apple M5 Max, paired runs against `e575380` with the raw-part cache disabled
+gave the following full-document English throughput (MB/s):
+
+| Model | Before | After |
+| --- | ---: | ---: |
+| GPT-2 | 64.01 | 113.24 |
+| cl100k | 41.32 | 173.68 |
+| Llama 4 | 54.27 | 163.74 |
+| Gemma 3 | 8.28 | 77.98 |
+
+These runs used `cargo build --profile profiling --example encode`, followed by
+`ITERS=5 MODEL=... DATASET=pride_and_prejudice.txt target/profiling/examples/encode`
+(50 encodings, excluding initialization). All 12 full-document and six
+line-by-line model/dataset comparisons retained their baseline token checksums.
+This is not a claim of parity with every competitor: with one worker and Python
+list output, fresh Llama 4 Japanese input measured about 33 MB/s versus
+126 MB/s for toks 0.4.0. Repeated-input cache results are a separate workload.
+
 ### Benchmarks
 
 Benchmarks were performed on a MacBook Pro M4 Max using each libraries Python bindings with [tokenizer-bench](https://github.com/Systemcluster/tokenizer-bench).

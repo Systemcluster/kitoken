@@ -1,14 +1,15 @@
 //! BytePair and CharPair encoder.
 
 use alloc::boxed::Box;
-use alloc::format;
 use alloc::string::String;
 use alloc::vec::Vec;
+use alloc::{format, vec};
 use core::cmp::Ordering;
 use core::fmt::Debug;
 use core::sync::atomic::{AtomicU8, Ordering as AtomicOrdering};
 
 use bstr::ByteSlice;
+use hashbrown::HashMap;
 use orx_priority_queue::{DaryHeapOfIndices, PriorityQueue, PriorityQueueDecKey};
 
 use crate::bytemap::ByteMap;
@@ -43,8 +44,40 @@ struct MergePriority {
 }
 
 type VocabMap = ByteMap<TokenId>;
-type RankMap = ByteMap<TokenRank>;
 type PieceHeap = DaryHeapOfIndices<u32, MergePriority, 4>;
+
+#[derive(Clone)]
+struct RankMap {
+    map:   ByteMap<TokenRank>,
+    pairs: Box<[TokenRank]>,
+}
+impl RankMap {
+    #[inline(always)]
+    fn get(&self, bytes: &[u8]) -> Option<&TokenRank> {
+        if let [a, b] = bytes {
+            let rank = &self.pairs[usize::from(*a) << 8 | usize::from(*b)];
+            (*rank != TokenRank::MAX).then_some(rank)
+        } else {
+            self.map.get(bytes)
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.map.len()
+    }
+}
+impl FromIterator<(crate::TokenBytes, TokenRank)> for RankMap {
+    fn from_iter<T: IntoIterator<Item = (crate::TokenBytes, TokenRank)>>(iter: T) -> Self {
+        let map = iter.into_iter().collect::<ByteMap<_>>();
+        let mut pairs = vec![TokenRank::MAX; 65536].into_boxed_slice();
+        for (bytes, rank) in map.iter() {
+            if let [a, b] = bytes {
+                pairs[usize::from(*a) << 8 | usize::from(*b)] = rank;
+            }
+        }
+        Self { map, pairs }
+    }
+}
 
 /// Token reachability list.
 /// Stores whether tokens are produced by merging their own characters.
@@ -131,8 +164,8 @@ impl Encoder for BytePair {
     fn model(&self) -> Model {
         let mut vocab = self.vocab.iter().collect::<Vec<_>>();
         vocab.sort_by(|(ta, a), (tb, b)| {
-            let sa = self.ranks.get(*ta).copied().unwrap();
-            let sb = self.ranks.get(*tb).copied().unwrap();
+            let sa = self.ranks.get(ta).copied().unwrap();
+            let sb = self.ranks.get(tb).copied().unwrap();
             match sa.cmp(&sb) {
                 Ordering::Equal => a.cmp(b),
                 other => other,
@@ -144,7 +177,8 @@ impl Encoder for BytePair {
     }
 }
 impl BytePair {
-    const ENCODE_BUFFER_SIZE: usize = 256;
+    const CACHE_MAX_BYTES: usize = 64;
+    const CACHE_MAX_PIECES: usize = 8192;
     const ENCODE_LINEAR_BYTE_LIMIT: usize = 192;
     const ENCODE_LINEAR_CHAR_LIMIT: usize = 32;
 
@@ -203,9 +237,10 @@ impl BytePair {
     fn encode_bytes(
         &self, parts: &mut [TextPart], fallback: &[Fallback], result: &mut Vec<TokenId>,
     ) -> Result<(), EncodeError> {
-        let mut buffer = Vec::with_capacity(Self::ENCODE_BUFFER_SIZE);
-        let mut heap = PieceHeap::with_index_bound(Self::ENCODE_BUFFER_SIZE);
-        let mut state = Vec::with_capacity(Self::ENCODE_BUFFER_SIZE);
+        let mut buffer = Vec::new();
+        let mut heap = PieceHeap::with_index_bound(0);
+        let mut state = Vec::new();
+        let mut pieces = HashMap::<&[u8], (usize, usize)>::new();
         let end_of_word_len = self.end_of_word.as_ref().map(|e| e.len()).unwrap_or(0);
         for part in parts {
             part.offset = result.len();
@@ -222,6 +257,12 @@ impl BytePair {
                 && let Some(&token) = self.vocab.get(part.as_bytes())
             {
                 result.push(token);
+                continue;
+            }
+            if part.len() <= Self::CACHE_MAX_BYTES
+                && let Some(&(start, end)) = pieces.get(part.as_bytes())
+            {
+                result.extend_from_within(start..end);
                 continue;
             }
             let part_count = part.len() - end_of_word_len;
@@ -245,6 +286,9 @@ impl BytePair {
                 )?;
             }
             buffer.clear();
+            if part.len() <= Self::CACHE_MAX_BYTES && pieces.len() < Self::CACHE_MAX_PIECES {
+                pieces.insert(part.as_bytes(), (part.offset, result.len()));
+            }
         }
         Ok(())
     }
@@ -254,10 +298,11 @@ impl BytePair {
     fn encode_chars(
         &self, parts: &mut [TextPart], fallback: &[Fallback], result: &mut Vec<TokenId>,
     ) -> Result<(), EncodeError> {
-        let mut buffer = Vec::with_capacity(Self::ENCODE_BUFFER_SIZE);
-        let mut heap = PieceHeap::with_index_bound(Self::ENCODE_BUFFER_SIZE);
-        let mut state = Vec::with_capacity(Self::ENCODE_BUFFER_SIZE);
-        let mut indices = Vec::with_capacity(Self::ENCODE_BUFFER_SIZE);
+        let mut buffer = Vec::new();
+        let mut heap = PieceHeap::with_index_bound(0);
+        let mut state = Vec::new();
+        let mut indices = Vec::new();
+        let mut pieces = HashMap::<&[u8], (usize, usize)>::new();
         let end_of_word_len = self.end_of_word.as_ref().map(|e| e.len()).unwrap_or(0);
         for part in parts {
             part.offset = result.len();
@@ -289,6 +334,12 @@ impl BytePair {
                     _ => {}
                 }
             }
+            if part.len() <= Self::CACHE_MAX_BYTES
+                && let Some(&(start, end)) = pieces.get(part.as_bytes())
+            {
+                result.extend_from_within(start..end);
+                continue;
+            }
             indices.extend(
                 part[..part.len() - end_of_word_len]
                     .char_indices()
@@ -316,6 +367,9 @@ impl BytePair {
             buffer.clear();
             if let Some((token, start)) = check {
                 self.cache.set(token, result[start..] == [token]);
+            }
+            if part.len() <= Self::CACHE_MAX_BYTES && pieces.len() < Self::CACHE_MAX_PIECES {
+                pieces.insert(part.as_bytes(), (part.offset, result.len()));
             }
         }
         Ok(())
@@ -378,12 +432,7 @@ impl BytePair {
     ) -> TokenRank {
         if end < parts.len() {
             ranks
-                .get(
-                    &piece[unsafe {
-                        parts.get_unchecked(start).start as usize
-                            ..parts.get_unchecked(end).start as usize
-                    }],
-                )
+                .get(&piece[parts[start].start as usize..parts[end].start as usize])
                 .copied()
                 .unwrap_or(TokenRank::MAX)
         } else {

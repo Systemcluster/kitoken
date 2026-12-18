@@ -6,20 +6,22 @@ class Kitoken:
     A fast and versatile tokenizer for language models.
     """
 
-    def __init__(self, data: bytes) -> None:
+    def __init__(self, data: bytes, *, cache_capacity: int = 1024) -> None:
         """
         Initializes the tokenizer from a serialized `kitoken` definition.
 
         :param data: The serialized definition.
+        :param cache_capacity: Maximum cached raw parts; 0 disables caching.
         """
         ...
 
     @staticmethod
-    def from_file(path: str) -> Kitoken:
+    def from_file(path: str, *, cache_capacity: int = 1024) -> Kitoken:
         """
         Deserializes the tokenizer definition from a file and initializes the tokenizer.
 
         :param path: The path to the file.
+        :param cache_capacity: Maximum cached raw parts; 0 disables caching.
         """
         ...
 

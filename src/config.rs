@@ -152,6 +152,10 @@ impl Configuration {
         }
         let mut matches = Vec::from([(0, text.len())]);
         for split in &self.split {
+            if matches.as_slice() == [(0, text.len())] {
+                matches = split.split(text);
+                continue;
+            }
             let split_matches = matches.iter().map(|&(start, end)| {
                 let mut split_match = split.split(&text[start..end]);
                 split_match.iter_mut().for_each(|(split_start, split_end)| {

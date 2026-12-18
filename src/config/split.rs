@@ -191,6 +191,12 @@ fn invert(matches: &mut Vec<(usize, usize)>, len: usize) {
 /// Expands the matches to include the gaps.
 #[inline(never)]
 fn expand(matches: &mut Vec<(usize, usize)>, len: usize) {
+    if matches.first().is_some_and(|m| m.0 == 0)
+        && matches.last().is_some_and(|m| m.1 == len)
+        && matches.windows(2).all(|pair| pair[0].1 == pair[1].0)
+    {
+        return;
+    }
     let mut last = 0;
     let capacity = matches.len() * 2 + 1;
     *matches = matches.iter().fold(Vec::with_capacity(capacity), |mut acc, (start, end)| {

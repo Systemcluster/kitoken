@@ -569,12 +569,14 @@ pub fn convert_tokenizers(data: impl AsRef<[u8]>) -> Result<Definition, Conversi
             }
             Normalizer::Replace { pattern, content } => {
                 use hf::Pattern;
+                // Preserve regex capture expansion for existing replacement strings.
                 let pattern = match pattern {
-                    Pattern::String(s) => crate::regex::escape(&s).to_string(),
-                    Pattern::Regex(r) => r,
+                    Pattern::String(s) if !content.contains('$') => s.into(),
+                    Pattern::String(s) => Regex::new(&crate::regex::escape(&s))?.into(),
+                    Pattern::Regex(r) => Regex::new(&r)?.into(),
                 };
                 config.normalization.push(Normalization::Replace {
-                    pattern:     Regex::new(&pattern)?.into(),
+                    pattern,
                     replacement: content,
                 });
             }
@@ -1449,6 +1451,19 @@ pub fn convert_tokenizers(data: impl AsRef<[u8]>) -> Result<Definition, Conversi
         });
     };
     deduplicate(vocab);
+
+    if let Model::BytePair { vocab, chars: true } = &model
+        && !config.templates.iter().any(|t| t.position == InsertionPosition::WordEnd)
+        && config.normalization.iter().any(|n| {
+            matches!(n, Normalization::Replace { replacement, .. } if replacement == "\u{2581}")
+        })
+        && let Some(split) = super::bpe_metaspace_split(
+            vocab.iter().map(|token| token.bytes.as_slice()), false,
+        )?
+        && !config.split.contains(&split)
+    {
+        config.split.push(split);
+    }
 
     let meta = Metadata {
         source: "tokenizers".to_string(),

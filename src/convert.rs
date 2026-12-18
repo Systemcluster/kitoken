@@ -57,3 +57,64 @@ impl From<RegexError> for ConversionError {
         Self::InvalidRegex(e.0)
     }
 }
+
+/// Split only at metaspace boundaries that no vocabulary piece can cross.
+#[cfg(any(feature = "convert-sentencepiece", feature = "convert-tokenizers"))]
+fn bpe_metaspace_split<'a>(
+    vocab: impl Iterator<Item = &'a [u8]>, suffix: bool,
+) -> Result<Option<crate::Split>, RegexError> {
+    use crate::{Regex, Split, SplitBehavior};
+    use alloc::format;
+    use alloc::vec::Vec;
+    use bstr::ByteSlice;
+
+    let space = "\u{2581}".as_bytes();
+    let mut continuations = Vec::new();
+    for text in vocab {
+        for i in text.find_iter(space) {
+            if suffix {
+                if text.len() > i + space.len() && !text[i + space.len()..].starts_with(space) {
+                    return Ok(None);
+                }
+            } else if i > 0 && !text[..i].ends_with(space) {
+                let Ok(continuation) = core::str::from_utf8(&text[i..]) else {
+                    return Ok(None);
+                };
+                continuations.push(continuation);
+            }
+        }
+    }
+    continuations.sort_unstable();
+    continuations.dedup();
+    if continuations.len() > 64 {
+        return Ok(None);
+    }
+    let (pattern, behavior) = if continuations.is_empty() {
+        (
+            Regex::new("\u{2581}+")?.into(),
+            if suffix {
+                SplitBehavior::MergeLeft
+            } else {
+                SplitBehavior::MergeRight
+            },
+        )
+    } else {
+        let continuations = continuations
+            .iter()
+            .map(|text| {
+                let rest = text.trim_start_matches('\u{2581}');
+                let spaces = (text.len() - rest.len()) / space.len();
+                if rest.is_empty() {
+                    format!("|\u{2581}{{{spaces},}}")
+                } else {
+                    format!("|\u{2581}{{{spaces}}}{}", crate::regex::escape(rest))
+                }
+            })
+            .collect::<String>();
+        (
+            Regex::new(&format!("\u{2581}*(?:[^\u{2581}]{continuations})+|\u{2581}+"))?.into(),
+            SplitBehavior::Match,
+        )
+    };
+    Ok(Some(Split::Pattern { pattern, behavior }))
+}

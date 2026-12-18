@@ -24,9 +24,13 @@ pub struct Kitoken {
 #[pymethods]
 impl Kitoken {
     #[new]
-    pub fn new(data: &[u8], py: Python<'_>) -> PyResult<Kitoken> {
+    #[pyo3(signature = (data, *, cache_capacity=Inner::DEFAULT_CACHE_CAPACITY))]
+    pub fn new(data: &[u8], cache_capacity: usize, py: Python<'_>) -> PyResult<Kitoken> {
         Ok(Kitoken {
-            inner: py.detach(|| Inner::from_slice(data)).map(Arc::new).map_err(convert_error)?,
+            inner: py
+                .detach(|| Inner::from_slice(data).map(|t| t.with_cache_capacity(cache_capacity)))
+                .map(Arc::new)
+                .map_err(convert_error)?,
         })
     }
 
@@ -139,7 +143,10 @@ impl Kitoken {
     }
 
     #[staticmethod]
-    pub fn from_file(path: Bound<PyString>, py: Python<'_>) -> PyResult<Kitoken> {
+    #[pyo3(signature = (path, *, cache_capacity=Inner::DEFAULT_CACHE_CAPACITY))]
+    pub fn from_file(
+        path: Bound<PyString>, cache_capacity: usize, py: Python<'_>,
+    ) -> PyResult<Kitoken> {
         let mut path = PathBuf::from(path.extract::<&str>()?);
         if path.is_relative() {
             path = py
@@ -156,7 +163,10 @@ impl Kitoken {
             ));
         }
         Ok(Kitoken {
-            inner: py.detach(|| Inner::from_file(path)).map(Arc::new).map_err(convert_error)?,
+            inner: py
+                .detach(|| Inner::from_file(path).map(|t| t.with_cache_capacity(cache_capacity)))
+                .map(Arc::new)
+                .map_err(convert_error)?,
         })
     }
 

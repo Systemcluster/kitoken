@@ -34,3 +34,8 @@ Kitoken is a fast and versatile tokenizer for language models compatible with [S
   Definitions are stored in an efficient binary format and without merge list.
 
 See the main [README](//github.com/Systemcluster/kitoken) for more information.
+
+`Kitoken(data, cache_capacity=0)` and `Kitoken.from_file(path, cache_capacity=0)`
+disable the raw-part cache for streaming workloads and encoding benchmarks.
+The default capacity is 1024 parts. Repeated-input benchmarks with caching enabled
+measure cache lookup and output creation, not fresh encoding.

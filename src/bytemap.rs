@@ -9,14 +9,29 @@ use crate::TokenBytes;
 
 #[derive(Clone)]
 pub(crate) struct ByteMap<V> {
-    map: Vec<HashMap<TokenBytes, V>>,
-    len: usize,
+    map:    Vec<HashMap<TokenBytes, V>>,
+    single: [Option<V>; 256],
+    short:  [HashMap<u64, V>; 7],
+    len:    usize,
 }
 impl<V: Clone + Copy> ByteMap<V> {
     #[inline(always)]
-    pub(crate) fn get<'a, K: Into<&'a [u8]>>(&'a self, key: K) -> Option<&'a V> {
+    pub(crate) fn get<'a, K: Into<&'a [u8]>>(&self, key: K) -> Option<&V> {
         let key = key.into();
+        if key.len() == 1 {
+            return self.single[key[0] as usize].as_ref();
+        }
+        if (2..=8).contains(&key.len()) {
+            return self.short[key.len() - 2].get(&Self::packed(key));
+        }
         self.map.get(key.len()).and_then(|m| m.get(key))
+    }
+
+    #[inline(always)]
+    fn packed(key: &[u8]) -> u64 {
+        let mut bytes = [0; 8];
+        bytes[..key.len()].copy_from_slice(key);
+        u64::from_ne_bytes(bytes)
     }
 
     #[inline(always)]
@@ -34,7 +49,7 @@ impl<V: Clone + Copy> ByteMap<V> {
         self.map.iter().flatten().map(|(v, _)| v)
     }
 }
-impl<V> FromIterator<(TokenBytes, V)> for ByteMap<V> {
+impl<V: Copy> FromIterator<(TokenBytes, V)> for ByteMap<V> {
     fn from_iter<T: IntoIterator<Item = (TokenBytes, V)>>(iter: T) -> Self {
         let entries = iter.into_iter().collect::<Vec<_>>();
         let max = entries.iter().map(|(key, _)| key.len()).max().unwrap_or_default();
@@ -44,6 +59,24 @@ impl<V> FromIterator<(TokenBytes, V)> for ByteMap<V> {
             map[key.len()].insert(key, value);
         }
         let len = map.iter().map(HashMap::len).sum();
-        Self { map, len }
+        let mut single = [None; 256];
+        if let Some(bytes) = map.get(1) {
+            for (key, &value) in bytes {
+                single[key[0] as usize] = Some(value);
+            }
+        }
+        let short = core::array::from_fn(|i| {
+            map.get(i + 2)
+                .into_iter()
+                .flatten()
+                .map(|(key, &value)| (Self::packed(key), value))
+                .collect()
+        });
+        Self {
+            map,
+            single,
+            short,
+            len,
+        }
     }
 }
