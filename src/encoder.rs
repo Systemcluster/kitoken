@@ -1,6 +1,7 @@
 //! Encoder for the tokenizer.
 
 use alloc::borrow::Cow;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::borrow::Borrow;
 use core::fmt::Debug;
@@ -30,6 +31,21 @@ pub enum EncodeError {
 pub(crate) struct TextPart<'a> {
     pub text:    Cow<'a, str>,
     pub special: TokenId,
+    /// Cached tokens, emitted by the encoder instead of encoding the text.
+    pub cached:  Option<Arc<[TokenId]>>,
+    /// Index of the first token of this part in the encoded result, set by the encoder.
+    pub offset:  usize,
+}
+impl<'a> TextPart<'a> {
+    #[inline(always)]
+    pub(crate) fn new(text: impl Into<Cow<'a, str>>, special: TokenId) -> Self {
+        Self {
+            text: text.into(),
+            special,
+            cached: None,
+            offset: 0,
+        }
+    }
 }
 impl Borrow<[u8]> for TextPart<'_> {
     #[inline(always)]

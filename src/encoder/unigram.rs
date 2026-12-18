@@ -121,12 +121,17 @@ impl Unigram {
     /// Encodes the given parts into a sequence of tokens starting at individual characters.
     #[inline(never)]
     fn encode_chars(
-        &self, parts: &[TextPart], fallback: &[Fallback], result: &mut Vec<TokenId>,
+        &self, parts: &mut [TextPart], fallback: &[Fallback], result: &mut Vec<TokenId>,
     ) -> Result<(), EncodeError> {
         let mut buffer = Vec::with_capacity(Self::ENCODE_BUFFER_SIZE);
         for part in parts {
+            part.offset = result.len();
             if part.special != Token::INVALID {
                 result.push(part.special);
+                continue;
+            }
+            if let Some(cached) = &part.cached {
+                result.extend_from_slice(cached);
                 continue;
             }
             self.encode_unigram(

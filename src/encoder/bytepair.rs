@@ -112,7 +112,7 @@ impl Encoder for BytePair {
     fn encode(&self, text: &str, parts: &mut [TextPart]) -> Result<Vec<TokenId>, EncodeError> {
         if let Some(end_of_word) = &self.end_of_word {
             for part in parts.iter_mut() {
-                if part.special == Token::INVALID {
+                if part.special == Token::INVALID && part.cached.is_none() {
                     part.text.to_mut().push_str(end_of_word);
                 }
             }
@@ -201,15 +201,20 @@ impl BytePair {
     /// Encodes the given parts into a sequence of tokens starting at individual bytes.
     #[inline(never)]
     fn encode_bytes(
-        &self, parts: &[TextPart], fallback: &[Fallback], result: &mut Vec<TokenId>,
+        &self, parts: &mut [TextPart], fallback: &[Fallback], result: &mut Vec<TokenId>,
     ) -> Result<(), EncodeError> {
         let mut buffer = Vec::with_capacity(Self::ENCODE_BUFFER_SIZE);
         let mut heap = PieceHeap::with_index_bound(Self::ENCODE_BUFFER_SIZE);
         let mut state = Vec::with_capacity(Self::ENCODE_BUFFER_SIZE);
         let end_of_word_len = self.end_of_word.as_ref().map(|e| e.len()).unwrap_or(0);
         for part in parts {
+            part.offset = result.len();
             if part.special != Token::INVALID {
                 result.push(part.special);
+                continue;
+            }
+            if let Some(cached) = &part.cached {
+                result.extend_from_slice(cached);
                 continue;
             }
             if part.len() <= self.max_token_bytes
@@ -247,7 +252,7 @@ impl BytePair {
     /// Encodes the given parts into a sequence of tokens starting at individual characters.
     #[inline(never)]
     fn encode_chars(
-        &self, parts: &[TextPart], fallback: &[Fallback], result: &mut Vec<TokenId>,
+        &self, parts: &mut [TextPart], fallback: &[Fallback], result: &mut Vec<TokenId>,
     ) -> Result<(), EncodeError> {
         let mut buffer = Vec::with_capacity(Self::ENCODE_BUFFER_SIZE);
         let mut heap = PieceHeap::with_index_bound(Self::ENCODE_BUFFER_SIZE);
@@ -255,8 +260,13 @@ impl BytePair {
         let mut indices = Vec::with_capacity(Self::ENCODE_BUFFER_SIZE);
         let end_of_word_len = self.end_of_word.as_ref().map(|e| e.len()).unwrap_or(0);
         for part in parts {
+            part.offset = result.len();
             if part.special != Token::INVALID {
                 result.push(part.special);
+                continue;
+            }
+            if let Some(cached) = &part.cached {
+                result.extend_from_slice(cached);
                 continue;
             }
             let mut check = None;

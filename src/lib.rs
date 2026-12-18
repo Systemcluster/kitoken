@@ -62,6 +62,7 @@ extern crate alloc;
 extern crate std;
 
 mod bytemap;
+mod cache;
 mod charsmap;
 mod config;
 mod decoder;
@@ -85,6 +86,8 @@ use core::str::Utf8Error;
 
 use derive_more::{Deref, DerefMut};
 use hashbrown::HashMap;
+
+use crate::cache::Cache;
 
 pub use crate::charsmap::*;
 pub use crate::config::*;
@@ -211,8 +214,13 @@ pub struct Kitoken {
 
     config: Configuration,
     meta:   Metadata,
+
+    cache: Option<Cache>,
 }
 impl Kitoken {
+    /// Default maximum number of cached parts.
+    pub const DEFAULT_CACHE_CAPACITY: usize = 1024;
+
     /// Creates a tokenizer from the given encoder, specials, scores and config.
     ///
     /// Returns an error if the config is invalid, the special encoder contains invalid utf-8, the encoder or special encoder contain duplicates,
@@ -287,7 +295,18 @@ impl Kitoken {
             extract_split,
             config,
             meta,
+            cache: Cache::new(Self::DEFAULT_CACHE_CAPACITY),
         })
+    }
+
+    /// Sets the maximum number of cached parts, `0` disables the cache.
+    ///
+    /// Parts are the segments of the input text separated by extracted special tokens.
+    /// Defaults to [`Self::DEFAULT_CACHE_CAPACITY`].
+    #[inline(never)]
+    pub fn with_cache_capacity(mut self, capacity: usize) -> Self {
+        self.cache = Cache::new(capacity);
+        self
     }
 
     /// Encodes the given text into a sequence of tokens.
@@ -300,20 +319,6 @@ impl Kitoken {
         &self, text: impl AsRef<str>, encode_specials: impl SpecialTokenKinds,
     ) -> Result<Vec<TokenId>, EncodeError> {
         self.inner_encode(text, encode_specials.as_kinds(&self.meta))
-    }
-
-    /// Normalizes `text[start..end]` and pushes it as a non-special part.
-    #[inline(always)]
-    fn push_normalized<'a>(
-        &self, parts: &mut Vec<TextPart<'a>>, text: &'a str, start: usize, end: usize,
-    ) {
-        let mut part = text[start..end].into();
-        let position_end = if end == text.len() { usize::MAX } else { end };
-        self.config.normalize(&mut part, start..position_end);
-        parts.push(TextPart {
-            text:    part,
-            special: Token::INVALID,
-        });
     }
 
     #[inline(never)]
@@ -333,25 +338,45 @@ impl Kitoken {
         while posit < text.len() {
             if let Some(next) = extracted.pop() {
                 if next.0 > posit {
-                    self.push_normalized(&mut parts, text, posit, next.0);
+                    parts.push(TextPart::new(&text[posit..next.0], Token::INVALID));
                 }
                 let special = &self.specials[&text.as_bytes()[next.0..next.1]];
                 if encode_specials.contains(&special.kind) {
-                    parts.push(TextPart {
-                        text:    text[next.0..next.1].into(),
-                        special: special.id,
-                    });
+                    parts.push(TextPart::new(&text[next.0..next.1], special.id));
                 } else {
-                    self.push_normalized(&mut parts, text, next.0, next.1);
+                    parts.push(TextPart::new(&text[next.0..next.1], Token::INVALID));
                 }
                 posit = next.1;
             } else {
-                self.push_normalized(&mut parts, text, posit, text.len());
+                parts.push(TextPart::new(&text[posit..], Token::INVALID));
                 posit = text.len();
             }
         }
+        // Normalization depends on the position of the part and splitting on the encoded special kinds.
+        let kinds = encode_specials.iter().fold(0, |kinds, kind| kinds | 1 << *kind as u8);
+        let mut misses = Vec::new();
+        let mut end = 0;
+        for (i, part) in parts.iter_mut().enumerate() {
+            let start = end;
+            end += part.text.len();
+            if part.special != Token::INVALID {
+                continue;
+            }
+            if let Some(cache) = &self.cache {
+                let context = kinds | ((start == 0) as u8) << 3 | ((end == text.len()) as u8) << 4;
+                part.cached = cache.get(&part.text, context);
+                if part.cached.is_some() {
+                    continue;
+                }
+                misses.push((i, &text[start..end], context));
+            }
+            let position_end = if end == text.len() { usize::MAX } else { end };
+            self.config.normalize(&mut part.text, start..position_end);
+        }
+        let mut bounds = Vec::with_capacity(parts.len() + 1);
         let mut parts = parts.iter().fold(Vec::with_capacity(text.len() / 6), |mut acc, part| {
-            let mut specials = if part.special != Token::INVALID {
+            bounds.push(acc.len());
+            let mut specials = if part.special != Token::INVALID || part.cached.is_some() {
                 acc.push(part.clone());
                 return acc;
             } else if self.special_split.is_empty() {
@@ -375,25 +400,22 @@ impl Kitoken {
                     if next.0 > posit {
                         for (start, end) in self.config.split(&part.text[posit..next.0]) {
                             if end > start {
-                                acc.push(TextPart {
-                                    text:    part.text[posit + start..posit + end].into(),
-                                    special: Token::INVALID,
-                                });
+                                acc.push(TextPart::new(
+                                    &part.text[posit + start..posit + end],
+                                    Token::INVALID,
+                                ));
                             }
                         }
                     }
-                    acc.push(TextPart {
-                        text:    part.text[next.0..next.1].into(),
-                        special: next.2.id,
-                    });
+                    acc.push(TextPart::new(&part.text[next.0..next.1], next.2.id));
                     posit = next.1;
                 } else {
                     for (start, end) in self.config.split(&part.text[posit..part.text.len()]) {
                         if end > start {
-                            acc.push(TextPart {
-                                text:    part.text[posit + start..posit + end].into(),
-                                special: Token::INVALID,
-                            });
+                            acc.push(TextPart::new(
+                                &part.text[posit + start..posit + end],
+                                Token::INVALID,
+                            ));
                         }
                     }
                     posit = part.text.len();
@@ -401,7 +423,14 @@ impl Kitoken {
             }
             acc
         });
+        bounds.push(parts.len());
         let mut result = self.encoder.encode(text, &mut parts)?;
+        if let Some(cache) = &self.cache {
+            let offset = |i: usize| parts.get(i).map_or(result.len(), |part| part.offset);
+            for (i, raw, context) in misses {
+                cache.insert(raw, context, &result[offset(bounds[i])..offset(bounds[i + 1])]);
+            }
+        }
         self.config.process(&mut result);
         Ok(result)
     }
